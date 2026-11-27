@@ -74,6 +74,19 @@ func (s *Store) UpsertSensorPlug(sensorId, plugId string, minValue, maxValue flo
 		return err
 	}
 
+	// a new link inherits the last reading of the sensor's other links
+	if sensor.ID == 0 {
+		var linkedSensor Sensor
+		result := s.gormDB.Where("sensor_id = ?", sensorId).Limit(1).Find(&linkedSensor)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected > 0 {
+			sensor.IpAddress = linkedSensor.IpAddress
+			sensor.Value = linkedSensor.Value
+		}
+	}
+
 	sensor.Min = minValue
 	sensor.Max = maxValue
 	return s.gormDB.Save(&sensor).Error

@@ -15,7 +15,10 @@ the next sensor reading.
 
 A status page showing all sensors and plugs is served at `/`. Plugs and
 sensor/plug links can be added and removed on the page, and the thresholds of
-all links are edited in one form.
+all links are edited in one form. The page adapts to mobile screens.
+
+A sensor can be linked to several plugs, and a plug to several sensors. A new
+link for a known sensor starts with the sensor's last reading.
 
 ## Running
 

@@ -52,9 +52,15 @@ type WebSensor struct {
 	UpdatedAt string
 }
 
+type WebPlugSensor struct {
+	SensorId string
+	State    string
+}
+
 type WebPlug struct {
 	PlugId    string
 	IpAddress string
+	Sensors   []WebPlugSensor
 	State     string
 	Response  string
 	UpdatedAt string
@@ -63,6 +69,7 @@ type WebPlug struct {
 type RootData struct {
 	PageTitle string
 	Sensors   []WebSensor
+	SensorIds []string
 	Plugs     []WebPlug
 }
 
@@ -104,7 +111,18 @@ func (s *Server) getRoot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	webSensors := make([]WebSensor, 0, len(sensors))
+	sensorIds := make([]string, 0, len(sensors))
+	sensorsByPlugId := make(map[string][]WebPlugSensor)
 	for _, sensor := range sensors {
+		// sensors are ordered by sensorId, so duplicates are adjacent
+		if len(sensorIds) == 0 || sensorIds[len(sensorIds)-1] != sensor.SensorId {
+			sensorIds = append(sensorIds, sensor.SensorId)
+		}
+		sensorsByPlugId[sensor.PlugId] = append(sensorsByPlugId[sensor.PlugId], WebPlugSensor{
+			SensorId: sensor.SensorId,
+			State:    sensor.State,
+		})
+
 		webSensors = append(webSensors, WebSensor{
 			SensorId:  sensor.SensorId,
 			IpAddress: sensor.IpAddress,
@@ -130,6 +148,7 @@ func (s *Server) getRoot(w http.ResponseWriter, r *http.Request) {
 		webPlugs = append(webPlugs, WebPlug{
 			PlugId:    plug.PlugId,
 			IpAddress: plug.IpAddress,
+			Sensors:   sensorsByPlugId[plug.PlugId],
 			State:     plug.State,
 			Response:  plug.Response,
 			UpdatedAt: plug.UpdatedAt.Format(time.DateTime),
@@ -139,6 +158,7 @@ func (s *Server) getRoot(w http.ResponseWriter, r *http.Request) {
 	data := RootData{
 		PageTitle: "Plugs Controller",
 		Sensors:   webSensors,
+		SensorIds: sensorIds,
 		Plugs:     webPlugs,
 	}
 

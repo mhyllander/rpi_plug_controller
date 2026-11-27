@@ -6,41 +6,118 @@
         <style>
             * {
                 font-family: arial;
+                box-sizing: border-box;
+            }
+            body {
+                margin: 16px;
             }
             table, th, td {
                 border: 1px solid black;
                 border-collapse: collapse;
             }
+            table {
+                max-width: 100%;
+            }
             th, td {
-              padding: 10px;
+                padding: 10px;
+                text-align: left;
+                overflow-wrap: anywhere;
             }
             thead {
                 color: white;
                 background-color: darkgreen;
             }
-            .thresholds {
-                margin-top: 5px;
-                font-size: smaller;
-                white-space: nowrap;
+            input, select, button {
+                font-size: 16px;
             }
             input[type=number] {
                 width: 5em;
+            }
+            .thresholds {
+                white-space: nowrap;
             }
             .info {
                 margin-top: 5px;
                 font-style: normal;
                 font-size: smaller;
             }
+            .plug-sensor {
+                white-space: nowrap;
+            }
             .actions {
                 margin-top: 10px;
             }
-            fieldset {
-                display: inline-block;
+            details {
                 margin-top: 15px;
             }
-            fieldset label {
+            summary {
+                cursor: pointer;
+                font-weight: bold;
+            }
+            details form {
+                margin-top: 10px;
+                padding: 10px;
+                border: 1px solid gray;
+            }
+            details label {
                 display: inline-block;
                 margin: 5px 10px 5px 0;
+            }
+
+            @media (max-width: 640px) {
+                table, tbody, tr, td {
+                    display: block;
+                    width: 100%;
+                }
+                table {
+                    border: none;
+                }
+                thead {
+                    display: none;
+                }
+                tr {
+                    margin-bottom: 10px;
+                    border: 1px solid black;
+                }
+                td {
+                    display: flex;
+                    gap: 10px;
+                    border: none;
+                    padding: 5px 10px;
+                }
+                td::before {
+                    content: attr(data-label);
+                    flex: 0 0 5.5em;
+                    font-weight: bold;
+                }
+                td.row-actions {
+                    justify-content: flex-end;
+                }
+                td.row-actions::before {
+                    content: none;
+                }
+                .info {
+                    margin-top: 0;
+                }
+                input, select, button {
+                    min-height: 44px;
+                }
+                .actions button, summary {
+                    width: 100%;
+                }
+                summary {
+                    padding: 10px 0;
+                }
+                details label {
+                    display: block;
+                    margin: 0 0 10px 0;
+                }
+                details input[type=text], details select {
+                    width: 100%;
+                }
+                details button {
+                    width: 100%;
+                }
             }
         </style>
     </head>
@@ -54,6 +131,7 @@
                     <tr>
                         <th>Sensor</th>
                         <th>Plug</th>
+                        <th>Thresholds</th>
                         <th>Value</th>
                         <th>State</th>
                         <th>Updated</th>
@@ -63,14 +141,14 @@
                 <tbody>
                     {{ range $index, $sensor := .Sensors -}}
                     <tr>
-                        <td>
+                        <td data-label="Sensor">
                             <a href="http://{{ .IpAddress }}" target="_blank">
                                 <div>{{ .SensorId }}</div>
                                 <div class="info">({{ .IpAddress }})</div>
                             </a>
                         </td>
-                        <td>
-                            {{ .PlugId }}
+                        <td data-label="Plug">{{ .PlugId }}</td>
+                        <td data-label="Thresholds">
                             <div class="thresholds">
                                 <input type="hidden" name="sensorId" value="{{ .SensorId }}">
                                 <input type="hidden" name="plugId" value="{{ .PlugId }}">
@@ -79,10 +157,10 @@
                                 <input type="number" step="any" name="max" value="{{ .MaxInput }}" required aria-label="max">
                             </div>
                         </td>
-                        <td>{{ .Value | NoBreak }}</td>
-                        <td>{{ .State }}</td>
-                        <td><span>{{ .UpdatedAt | NoBreak }}</span></td>
-                        <td>
+                        <td data-label="Value">{{ .Value | NoBreak }}</td>
+                        <td data-label="State">{{ .State }}</td>
+                        <td data-label="Updated"><span>{{ .UpdatedAt | NoBreak }}</span></td>
+                        <td class="row-actions">
                             <button type="submit" form="remove-sensor-{{ $index }}"
                                 data-confirm="Remove sensor {{ .SensorId }} from plug {{ .PlugId }}?">Remove</button>
                         </td>
@@ -99,10 +177,15 @@
         {{ end -}}
 
         {{ if .Plugs -}}
-        <form method="post" action="/sensors">
-            <fieldset>
-                <legend>Add sensor</legend>
-                <label>Sensor <input type="text" name="sensorId" required></label>
+        <details>
+            <summary>Add sensor</summary>
+            <form method="post" action="/sensors">
+                <label>Sensor <input type="text" name="sensorId" list="sensor-ids" required></label>
+                <datalist id="sensor-ids">
+                    {{ range .SensorIds -}}
+                    <option value="{{ . }}"></option>
+                    {{ end -}}
+                </datalist>
                 <label>Plug
                     <select name="plugId" required>
                         {{ range .Plugs -}}
@@ -113,8 +196,8 @@
                 <label>Min <input type="number" step="any" name="min" required></label>
                 <label>Max <input type="number" step="any" name="max" required></label>
                 <button type="submit">Add</button>
-            </fieldset>
-        </form>
+            </form>
+        </details>
         {{ else -}}
         <p class="info">Add a plug before adding sensors.</p>
         {{ end -}}
@@ -124,6 +207,7 @@
             <thead>
                 <tr>
                     <th>Plug</th>
+                    <th>Sensors</th>
                     <th>State</th>
                     <th>Response</th>
                     <th>Updated</th>
@@ -133,16 +217,25 @@
             <tbody>
                 {{ range .Plugs -}}
                 <tr>
-                    <td>
+                    <td data-label="Plug">
                         <a href="http://{{ .IpAddress }}" target="_blank">
                             <div>{{ .PlugId }}</div>
                             <div class="info">({{ .IpAddress }})</div>
                         </a>
                     </td>
-                    <td>{{ .State }}</td>
-                    <td>{{ .Response }}</td>
-                    <td><span>{{ .UpdatedAt | NoBreak }}</span></td>
-                    <td>
+                    <td data-label="Sensors">
+                        <div>
+                            {{ range .Sensors -}}
+                            <div class="plug-sensor">{{ .SensorId }}: {{ or .State "-" }}</div>
+                            {{ else -}}
+                            none
+                            {{ end -}}
+                        </div>
+                    </td>
+                    <td data-label="State">{{ .State }}</td>
+                    <td data-label="Response">{{ .Response }}</td>
+                    <td data-label="Updated"><span>{{ .UpdatedAt | NoBreak }}</span></td>
+                    <td class="row-actions">
                         <form method="post" action="/plug/{{ .PlugId }}/delete">
                             <button type="submit"
                                 data-confirm="Remove plug {{ .PlugId }} and all its sensors?">Remove</button>
@@ -153,14 +246,14 @@
             </tbody>
         </table>
 
-        <form method="post" action="/plugs">
-            <fieldset>
-                <legend>Add plug</legend>
+        <details>
+            <summary>Add plug</summary>
+            <form method="post" action="/plugs">
                 <label>Plug <input type="text" name="plugId" required></label>
                 <label>IP address <input type="text" name="ipAddress" required></label>
                 <button type="submit">Add</button>
-            </fieldset>
-        </form>
+            </form>
+        </details>
 
         <script>
             document.querySelectorAll("button[data-confirm]").forEach(button => {
@@ -177,7 +270,8 @@
                 input.addEventListener("input", () => { editing = true; });
             });
             setInterval(() => {
-                if (!editing && !document.activeElement.matches("form input, form select")) {
+                const formOpen = document.querySelector("details[open]") !== null;
+                if (!editing && !formOpen && !document.activeElement.matches("form input, form select")) {
                     location.reload();
                 }
             }, 30000);
