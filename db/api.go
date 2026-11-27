@@ -79,6 +79,45 @@ func (s *Store) UpsertSensorPlug(sensorId, plugId string, minValue, maxValue flo
 	return s.gormDB.Save(&sensor).Error
 }
 
+type ThresholdUpdate struct {
+	SensorId string
+	PlugId   string
+	Min      float32
+	Max      float32
+}
+
+// Updates the thresholds of existing sensor/plug links in one transaction.
+// Links that no longer exist or are unchanged are skipped.
+// Returns the sensorIds of the changed links.
+func (s *Store) UpdateThresholds(updates []ThresholdUpdate) ([]string, error) {
+	var changedSensorIds []string
+	err := s.gormDB.Transaction(func(tx *gorm.DB) error {
+		changedSensorIds = nil
+
+		for _, update := range updates {
+			var sensor Sensor
+			result := tx.Where("sensor_id = ? AND plug_id = ?", update.SensorId, update.PlugId).Limit(1).Find(&sensor)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected == 0 || (sensor.Min == update.Min && sensor.Max == update.Max) {
+				continue
+			}
+
+			err := tx.Model(&sensor).Updates(map[string]any{"min": update.Min, "max": update.Max}).Error
+			if err != nil {
+				return err
+			}
+			changedSensorIds = append(changedSensorIds, update.SensorId)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return changedSensorIds, nil
+}
+
 // Updates the value in all sensors with sensorId.
 func (s *Store) UpdateSensorValue(sensorId, ipAddress string, value float32) error {
 	return s.gormDB.Model(&Sensor{}).
@@ -166,6 +205,14 @@ func (s *Store) GetPlug(plugId string) (*Plug, error) {
 		return nil, result.Error
 	}
 	return &plug, nil
+}
+
+func (s *Store) PlugExists(plugId string) (bool, error) {
+	var count int64
+	if err := s.gormDB.Model(&Plug{}).Where("plug_id = ?", plugId).Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }
 
 func (s *Store) GetAllPlugs() ([]Plug, error) {

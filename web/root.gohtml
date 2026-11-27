@@ -23,7 +23,7 @@
                 font-size: smaller;
                 white-space: nowrap;
             }
-            .thresholds input {
+            input[type=number] {
                 width: 5em;
             }
             .info {
@@ -31,46 +31,94 @@
                 font-style: normal;
                 font-size: smaller;
             }
+            .actions {
+                margin-top: 10px;
+            }
+            fieldset {
+                display: inline-block;
+                margin-top: 15px;
+            }
+            fieldset label {
+                display: inline-block;
+                margin: 5px 10px 5px 0;
+            }
         </style>
     </head>
     <body>
         <h1>{{ .PageTitle }}</h1>
+
         <h2>Sensors</h2>
-        <table>
-            <thead>
-                <tr>
-                    <th>Sensor</th>
-                    <th>Plug</th>
-                    <th>Value</th>
-                    <th>State</th>
-                    <th>Updated</th>
-                </tr>
-            </thead>
-            <tbody>
-                {{ range .Sensors -}}
-                <tr>
-                    <td>
-                        <a href="http://{{ .IpAddress }}" target="_blank">
-                            <div>{{ .SensorId }}</div>
-                            <div class="info">({{ .IpAddress }})</div>
-                        </a>
-                    </td>
-                    <td>
-                        {{ .PlugId }}
-                        <form class="thresholds" method="post" action="/sensor/{{ .SensorId }}/plug/{{ .PlugId }}/thresholds">
-                            <input type="number" step="any" name="min" value="{{ .MinInput }}" required aria-label="min">
-                            &lt;
-                            <input type="number" step="any" name="max" value="{{ .MaxInput }}" required aria-label="max">
-                            <button type="submit">Set</button>
-                        </form>
-                    </td>
-                    <td>{{ .Value | NoBreak }}</td>
-                    <td>{{ .State }}</td>
-                    <td><span>{{ .UpdatedAt | NoBreak }}</span></td>
-                </tr>
-                {{ end -}}
-            </tbody>
-        </table>
+        <form method="post" action="/sensors/thresholds">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Sensor</th>
+                        <th>Plug</th>
+                        <th>Value</th>
+                        <th>State</th>
+                        <th>Updated</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {{ range $index, $sensor := .Sensors -}}
+                    <tr>
+                        <td>
+                            <a href="http://{{ .IpAddress }}" target="_blank">
+                                <div>{{ .SensorId }}</div>
+                                <div class="info">({{ .IpAddress }})</div>
+                            </a>
+                        </td>
+                        <td>
+                            {{ .PlugId }}
+                            <div class="thresholds">
+                                <input type="hidden" name="sensorId" value="{{ .SensorId }}">
+                                <input type="hidden" name="plugId" value="{{ .PlugId }}">
+                                <input type="number" step="any" name="min" value="{{ .MinInput }}" required aria-label="min">
+                                &lt;
+                                <input type="number" step="any" name="max" value="{{ .MaxInput }}" required aria-label="max">
+                            </div>
+                        </td>
+                        <td>{{ .Value | NoBreak }}</td>
+                        <td>{{ .State }}</td>
+                        <td><span>{{ .UpdatedAt | NoBreak }}</span></td>
+                        <td>
+                            <button type="submit" form="remove-sensor-{{ $index }}"
+                                data-confirm="Remove sensor {{ .SensorId }} from plug {{ .PlugId }}?">Remove</button>
+                        </td>
+                    </tr>
+                    {{ end -}}
+                </tbody>
+            </table>
+            {{ if .Sensors -}}
+            <div class="actions"><button type="submit">Save thresholds</button></div>
+            {{ end -}}
+        </form>
+        {{ range $index, $sensor := .Sensors -}}
+        <form id="remove-sensor-{{ $index }}" method="post" action="/sensor/{{ .SensorId }}/plug/{{ .PlugId }}/delete"></form>
+        {{ end -}}
+
+        {{ if .Plugs -}}
+        <form method="post" action="/sensors">
+            <fieldset>
+                <legend>Add sensor</legend>
+                <label>Sensor <input type="text" name="sensorId" required></label>
+                <label>Plug
+                    <select name="plugId" required>
+                        {{ range .Plugs -}}
+                        <option value="{{ .PlugId }}">{{ .PlugId }}</option>
+                        {{ end -}}
+                    </select>
+                </label>
+                <label>Min <input type="number" step="any" name="min" required></label>
+                <label>Max <input type="number" step="any" name="max" required></label>
+                <button type="submit">Add</button>
+            </fieldset>
+        </form>
+        {{ else -}}
+        <p class="info">Add a plug before adding sensors.</p>
+        {{ end -}}
+
         <h2>Plugs</h2>
         <table>
             <thead>
@@ -79,6 +127,7 @@
                     <th>State</th>
                     <th>Response</th>
                     <th>Updated</th>
+                    <th></th>
                 </tr>
             </thead>
             <tbody>
@@ -93,18 +142,42 @@
                     <td>{{ .State }}</td>
                     <td>{{ .Response }}</td>
                     <td><span>{{ .UpdatedAt | NoBreak }}</span></td>
+                    <td>
+                        <form method="post" action="/plug/{{ .PlugId }}/delete">
+                            <button type="submit"
+                                data-confirm="Remove plug {{ .PlugId }} and all its sensors?">Remove</button>
+                        </form>
+                    </td>
                 </tr>
                 {{ end -}}
             </tbody>
         </table>
+
+        <form method="post" action="/plugs">
+            <fieldset>
+                <legend>Add plug</legend>
+                <label>Plug <input type="text" name="plugId" required></label>
+                <label>IP address <input type="text" name="ipAddress" required></label>
+                <button type="submit">Add</button>
+            </fieldset>
+        </form>
+
         <script>
-            // Refresh every 30 seconds, unless a threshold is being edited.
+            document.querySelectorAll("button[data-confirm]").forEach(button => {
+                button.addEventListener("click", event => {
+                    if (!confirm(button.dataset.confirm)) {
+                        event.preventDefault();
+                    }
+                });
+            });
+
+            // Refresh every 30 seconds, unless a form is being edited.
             let editing = false;
-            document.querySelectorAll(".thresholds input").forEach(input => {
+            document.querySelectorAll("form input, form select").forEach(input => {
                 input.addEventListener("input", () => { editing = true; });
             });
             setInterval(() => {
-                if (!editing && !document.activeElement.matches(".thresholds input")) {
+                if (!editing && !document.activeElement.matches("form input, form select")) {
                     location.reload();
                 }
             }, 30000);

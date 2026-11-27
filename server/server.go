@@ -153,6 +153,38 @@ func (s *Server) getRoot(w http.ResponseWriter, r *http.Request) {
 	w.Write(page.Bytes())
 }
 
+// Responds to a form submission. Client errors are reported with their
+// message, and success redirects back to the status page.
+func respondToForm(w http.ResponseWriter, r *http.Request, status int, message string) {
+	switch {
+	case message != "":
+		http.Error(w, message, status)
+	case status >= http.StatusBadRequest:
+		w.WriteHeader(status)
+	default:
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+	}
+}
+
+// Parses and validates a pair of thresholds. Returns an error message if they
+// are invalid.
+func parseThresholds(minParam, maxParam string) (float32, float32, string) {
+	minValue, err := parseFiniteFloat32(minParam)
+	if err != nil {
+		slog.Error("failed to convert to float", "min", minParam, "err", err)
+		return 0, 0, "min must be a number"
+	}
+	maxValue, err := parseFiniteFloat32(maxParam)
+	if err != nil {
+		slog.Error("failed to convert to float", "max", maxParam, "err", err)
+		return 0, 0, "max must be a number"
+	}
+	if minValue > maxValue {
+		return 0, 0, "min must not be greater than max"
+	}
+	return minValue, maxValue, ""
+}
+
 // Validates and stores the thresholds of a sensor/plug pair, and notifies the
 // controller so that the new thresholds take effect immediately.
 // Returns the HTTP status code to respond with, and an error message for
@@ -160,18 +192,9 @@ func (s *Server) getRoot(w http.ResponseWriter, r *http.Request) {
 func (s *Server) setThresholds(ctx context.Context, sensorId, plugId, minParam, maxParam string) (int, string) {
 	slog.Info("update sensor plug", "sensorId", sensorId, "plugId", plugId, "min", minParam, "max", maxParam)
 
-	minValue, err := parseFiniteFloat32(minParam)
-	if err != nil {
-		slog.Error("failed to convert to float", "min", minParam, "err", err)
-		return http.StatusBadRequest, "min must be a number"
-	}
-	maxValue, err := parseFiniteFloat32(maxParam)
-	if err != nil {
-		slog.Error("failed to convert to float", "max", maxParam, "err", err)
-		return http.StatusBadRequest, "max must be a number"
-	}
-	if minValue > maxValue {
-		return http.StatusBadRequest, "min must not be greater than max"
+	minValue, maxValue, message := parseThresholds(minParam, maxParam)
+	if message != "" {
+		return http.StatusBadRequest, message
 	}
 
 	if err := s.store.UpsertSensorPlug(sensorId, plugId, minValue, maxValue); err != nil {
@@ -199,26 +222,92 @@ func (s *Server) handleUpdateSensorPlug(w http.ResponseWriter, r *http.Request) 
 	w.WriteHeader(status)
 }
 
-// Handles the threshold form on the status page.
-func (s *Server) handleUpdateSensorPlugForm(w http.ResponseWriter, r *http.Request) {
+// Handles the sensors table form, which holds the thresholds of all
+// sensor/plug links. All rows are validated before any of them are stored.
+func (s *Server) handleUpdateThresholdsForm(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "invalid form", http.StatusBadRequest)
 		return
 	}
 
-	status, message := s.setThresholds(
-		r.Context(),
-		chi.URLParam(r, "sensorId"),
-		chi.URLParam(r, "plugId"),
-		r.PostForm.Get("min"),
-		r.PostForm.Get("max"),
-	)
-	if message != "" {
-		http.Error(w, message, status)
+	sensorIds := r.PostForm["sensorId"]
+	plugIds := r.PostForm["plugId"]
+	minParams := r.PostForm["min"]
+	maxParams := r.PostForm["max"]
+	rowCount := len(sensorIds)
+	if len(plugIds) != rowCount || len(minParams) != rowCount || len(maxParams) != rowCount {
+		http.Error(w, "invalid form", http.StatusBadRequest)
 		return
 	}
-	if status != http.StatusNoContent {
-		w.WriteHeader(status)
+
+	updates := make([]db.ThresholdUpdate, 0, rowCount)
+	for i := range rowCount {
+		minValue, maxValue, message := parseThresholds(minParams[i], maxParams[i])
+		if message != "" {
+			http.Error(w, fmt.Sprintf("sensor %s, plug %s: %s", sensorIds[i], plugIds[i], message), http.StatusBadRequest)
+			return
+		}
+		updates = append(updates, db.ThresholdUpdate{
+			SensorId: sensorIds[i],
+			PlugId:   plugIds[i],
+			Min:      minValue,
+			Max:      maxValue,
+		})
+	}
+
+	changedSensorIds, err := s.store.UpdateThresholds(updates)
+	if err != nil {
+		slog.Error("failed to update thresholds", "err", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	slog.Info("updated thresholds", "sensorIds", changedSensorIds)
+
+	notifiedSensorIds := make(map[string]bool, len(changedSensorIds))
+	for _, sensorId := range changedSensorIds {
+		if !notifiedSensorIds[sensorId] {
+			notifiedSensorIds[sensorId] = true
+			s.notifier.SensorUpdated(r.Context(), sensorId)
+		}
+	}
+
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// Handles the form that links a sensor to an existing plug.
+func (s *Server) handleAddSensorForm(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid form", http.StatusBadRequest)
+		return
+	}
+
+	sensorId := strings.TrimSpace(r.PostForm.Get("sensorId"))
+	plugId := r.PostForm.Get("plugId")
+	if sensorId == "" {
+		http.Error(w, "sensor must not be empty", http.StatusBadRequest)
+		return
+	}
+	plugExists, err := s.store.PlugExists(plugId)
+	if err != nil {
+		slog.Error("failed to get plug", "plugId", plugId, "err", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	if !plugExists {
+		http.Error(w, "unknown plug", http.StatusBadRequest)
+		return
+	}
+
+	status, message := s.setThresholds(r.Context(), sensorId, plugId, r.PostForm.Get("min"), r.PostForm.Get("max"))
+	respondToForm(w, r, status, message)
+}
+
+// Handles the delete button of a row in the sensors table.
+func (s *Server) handleDeleteSensorForm(w http.ResponseWriter, r *http.Request) {
+	sensorId := chi.URLParam(r, "sensorId")
+	plugId := chi.URLParam(r, "plugId")
+	if err := s.deleteSensor(r.Context(), sensorId, plugId); err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -249,10 +338,9 @@ func (s *Server) handleUpdateSensorValue(w http.ResponseWriter, r *http.Request)
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) handleDeleteSensor(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	sensorId := chi.URLParam(r, "sensorId")
-	plugId := chi.URLParam(r, "plugId") // optional, "" if not provided
+// Deletes the link between a sensor and a plug, or all links of the sensor if
+// plugId is empty, and notifies the controller about the affected plugs.
+func (s *Server) deleteSensor(ctx context.Context, sensorId, plugId string) error {
 	slog.Info("delete sensor", "sensorId", sensorId, "plugId", plugId)
 
 	// Collect the plugIds that are affected by deleting the sensor.
@@ -265,8 +353,7 @@ func (s *Server) handleDeleteSensor(w http.ResponseWriter, r *http.Request) {
 		sensors, err := s.store.GetSensorsById(sensorId)
 		if err != nil {
 			slog.Error("failed to get plugs for sensor", "sensorId", sensorId, "err", err)
-			w.WriteHeader(http.StatusInternalServerError)
-			return
+			return err
 		}
 		for _, sensor := range sensors {
 			plugIds = append(plugIds, sensor.PlugId)
@@ -275,46 +362,93 @@ func (s *Server) handleDeleteSensor(w http.ResponseWriter, r *http.Request) {
 
 	if err := s.store.DeleteSensor(sensorId, plugId); err != nil {
 		slog.Error("failed to delete sensor", "sensorId", sensorId, "plugId", plugId, "err", err)
-		w.WriteHeader(http.StatusInternalServerError)
-		return
+		return err
 	}
 
 	// the affected plugs must be re-evaluated without the sensor
 	for _, affectedPlugId := range plugIds {
 		s.notifier.PlugChanged(ctx, affectedPlugId)
 	}
+	return nil
+}
 
+func (s *Server) handleDeleteSensor(w http.ResponseWriter, r *http.Request) {
+	sensorId := chi.URLParam(r, "sensorId")
+	plugId := chi.URLParam(r, "plugId") // optional, "" if not provided
+	if err := s.deleteSensor(r.Context(), sensorId, plugId); err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) handleUpdatePlug(w http.ResponseWriter, r *http.Request) {
-	plugId := chi.URLParam(r, "plugId")
-	ipAddress := chi.URLParam(r, "ipAddress")
+// Validates and stores a plug. Returns the HTTP status code to respond with,
+// and an error message for client errors.
+func (s *Server) upsertPlug(plugId, ipAddress string) (int, string) {
 	slog.Info("update plug", "plugId", plugId, "ipAddress", ipAddress)
 
+	if plugId == "" {
+		return http.StatusBadRequest, "plug must not be empty"
+	}
 	if _, err := netip.ParseAddr(ipAddress); err != nil {
-		http.Error(w, "ipAddress must be an IP address", http.StatusBadRequest)
-		return
+		return http.StatusBadRequest, "ipAddress must be an IP address"
 	}
 
 	if err := s.store.UpsertPlug(plugId, ipAddress); err != nil {
 		slog.Error("failed to update plug", "plugId", plugId, "err", err)
+		return http.StatusInternalServerError, ""
+	}
+	return http.StatusNoContent, ""
+}
+
+func (s *Server) handleUpdatePlug(w http.ResponseWriter, r *http.Request) {
+	status, message := s.upsertPlug(chi.URLParam(r, "plugId"), chi.URLParam(r, "ipAddress"))
+	if message != "" {
+		http.Error(w, message, status)
+		return
+	}
+	w.WriteHeader(status)
+}
+
+// Handles the form that adds or updates a plug.
+func (s *Server) handleAddPlugForm(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid form", http.StatusBadRequest)
+		return
+	}
+
+	status, message := s.upsertPlug(
+		strings.TrimSpace(r.PostForm.Get("plugId")),
+		strings.TrimSpace(r.PostForm.Get("ipAddress")),
+	)
+	respondToForm(w, r, status, message)
+}
+
+func (s *Server) deletePlug(plugId string) error {
+	slog.Info("delete plug", "plugId", plugId)
+
+	if err := s.store.DeletePlug(plugId); err != nil {
+		slog.Error("failed to delete plug", "plugId", plugId, "err", err)
+		return err
+	}
+	return nil
+}
+
+func (s *Server) handleDeletePlug(w http.ResponseWriter, r *http.Request) {
+	if err := s.deletePlug(chi.URLParam(r, "plugId")); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) handleDeletePlug(w http.ResponseWriter, r *http.Request) {
-	plugId := chi.URLParam(r, "plugId")
-	slog.Info("delete plug", "plugId", plugId)
-
-	if err := s.store.DeletePlug(plugId); err != nil {
-		slog.Error("failed to delete plug", "plugId", plugId, "err", err)
+// Handles the delete button of a row in the plugs table.
+func (s *Server) handleDeletePlugForm(w http.ResponseWriter, r *http.Request) {
+	if err := s.deletePlug(chi.URLParam(r, "plugId")); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func (s *Server) routes() http.Handler {
@@ -334,10 +468,15 @@ func (s *Server) routes() http.Handler {
 	// status page
 	r.Get("/", s.getRoot)
 
+	// status page forms
+	r.Post("/sensors", s.handleAddSensorForm)
+	r.Post("/sensors/thresholds", s.handleUpdateThresholdsForm)
+	r.Post("/plugs", s.handleAddPlugForm)
+
 	// Sensor API
 	r.Route("/sensor/{sensorId}", func(r chi.Router) {
 		r.Get("/plug/{plugId}/min/{min}/max/{max}", s.handleUpdateSensorPlug)
-		r.Post("/plug/{plugId}/thresholds", s.handleUpdateSensorPlugForm)
+		r.Post("/plug/{plugId}/delete", s.handleDeleteSensorForm)
 		r.Get("/value/{value}", s.handleUpdateSensorValue)
 		r.Delete("/{plugId}", s.handleDeleteSensor)
 		r.Delete("/", s.handleDeleteSensor)
@@ -346,6 +485,7 @@ func (s *Server) routes() http.Handler {
 	// Plug API
 	r.Route("/plug/{plugId}", func(r chi.Router) {
 		r.Get("/ip/{ipAddress}", s.handleUpdatePlug)
+		r.Post("/delete", s.handleDeletePlugForm)
 		r.Delete("/", s.handleDeletePlug)
 	})
 
